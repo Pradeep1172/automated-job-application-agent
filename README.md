@@ -1,146 +1,85 @@
-# Automated Job Application & Cover Letter Agent
+# Automated Job Application Agent (Human-Approved n8n Pipeline)
 
-An n8n workflow that reads LinkedIn hiring posts every morning, picks the ones worth applying
-to, writes a tailored application email for each, and sends it with my resume attached — while
-I'm asleep.
+An n8n-orchestrated job discovery and application workflow that scrapes recent LinkedIn hiring posts via Apify, applies deterministic JavaScript fresher/entry-level filtering (`code/job-fit-filter.js`), resolves recruiter emails (including bounded official career-page lookups via `server/career-extractor.js`), generates role-tailored HTML application previews using Groq LLMs, and gates every live recruiter email behind an authenticated **Review Mode → Single-Application Arm → Explicit Checkbox Dispatch** workflow (`server/resume-server.js` + `workflow/approval-dispatcher.json`).
 
-Built because a good application takes 10–15 minutes by hand. Doing 200 of them is not
-possible alongside a full-time job. This does it in one 49-minute run.
+Built upon the original n8n workflow architecture by [Likhitha Samala](https://github.com/Likhithasamala/automated-job-application-agent), customized and extended with human-in-the-loop safety gates, rate-limit hardening, and local approval state management by **Rongali Pradeep Kumar** (`@Pradeep1172`).
 
 ![The workflow in n8n](docs/workflow-canvas.png)
 
 ---
 
-## What it does
+## Key Capabilities & Safety Architecture
 
-```
-03:00 daily
-  → Apify scrapes LinkedIn hiring posts (8 search queries, last 24h)
-  → Remove duplicate posts
-  → Job-fit filter  (plain JavaScript, no LLM — code/job-fit-filter.js)
-  → Skip anything already applied to (5,000-post memory)
-  → LLM pulls the recruiter's email out of the post text
-  → LLM writes a tailored application email
-  → Gmail sends it + resume PDF, from 3 rotating accounts
-  → One summary email to me
-```
+### 1. Stage 1 — Job Discovery & Preview Producer (`workflow/job-apply-agent.json`)
+- Scrapes recent LinkedIn hiring posts across 8 targeted queries using Apify (`harvestapi/linkedin-post-search`).
+- Runs deterministic pre-LLM filtering in [`code/job-fit-filter.js`](code/job-fit-filter.js):
+  - Prioritizes fresher, 0–1 year, graduate, and relevant software/AI internship roles in India or explicitly remote-from-India.
+  - Flags unclear experience/location/0–2 year roles into a bounded **manual review queue** instead of auto-applying.
+  - Rejects mandatory 2+ year/senior roles, C2C/US-only restrictions, unpaid/training-fee posts, QA/non-technical noise, and engagement-bait/referral-only posts.
+- Enforces cross-run deduplication and `appliedHistory` pre-filtering **before** calling Groq.
+- Extracts recruiter emails from posts or bounded public career pages (`POST /career-email/resolve`) and records ATS links (`Workday`, `Greenhouse`, `Lever`, etc.) in the daily summary.
+- Generates role-specific HTML emails across three Groq branches with sequential pacing, exponential backoff on HTTP `429`/empty outputs, strict JSON/CV-factuality validation, and post-preview deduplication commit.
+- Registers every preview with `server/resume-server.js` (`POST /approval/register`) and emails approval previews exclusively to your own inbox first.
 
-**One run:** 320 posts scraped → 282 pass the filter → ~160 have a reachable email → **~200
-applications sent.**
+### 2. Stage 2 — Human-in-the-Loop Approval Dispatcher (`workflow/approval-dispatcher.json` + `server/resume-server.js`)
+Live recruiter dispatch is **locked by default** (`STAGE2_DISPATCH_ARMED=false`):
+1. **Review Mode (`GET /webhook/job-approval`):** Clicking **Approve & Send** in your preview email opens a read-only Review Mode page displaying company, role, recruiter email, subject, email body, CV status, and execution cap (`MAX_APPROVED_PER_EXECUTION=2`). `GET` requests never arm Stage 2, mutate records, or send email.
+2. **Single-Application 5-Minute Arm (`POST /approval/decide` `action=arm`):** Clicking **Approve Application (Arm for 5 Minutes)** unlocks Stage 2 exclusively for that single `approvalId` for 5 minutes (blocking concurrent arming of other records with `arm_conflict`).
+3. **Explicit Dispatch (`POST /approval/decide` `action=approve`):** Requires ticking `"I confirm that I want to send this application to <recruiterEmail>."` and clicking **Confirm Approve & Dispatch**, after which Stage 2 verifies HMAC-SHA256 signatures (`timingSafeEqual`), expiry, PDF attachment, recipient match, duplicate protection (`appliedHistory`), and execution caps before sending and immediately re-locking Stage 2.
+4. **Reject Anytime (`action=reject`):** Marks an approval rejected without arming Stage 2.
 
-![The morning summary email](docs/daily-summary-email.png)
-
----
-
-## The filter is the important part
-
-The first version had no filter — it applied to anything containing an email address, including
-internships, 10+ year roles and other people's "open to work" posts. 194 wasted emails in one
-night.
-
-[`code/job-fit-filter.js`](code/job-fit-filter.js) now runs **before** any LLM call, so API
-credit is only spent on real openings. It rejects:
-
-- internships (the one hard block)
-- other people's "#opentowork / please refer me" posts
-- unpaid, commission-only and equity-only roles
-- C-suite searches (CEO / CTO / VP / Head of Engineering)
-- non-tech roles (telecaller, sales, insurance, content writer)
-- empty posts with no title
-
-Everything else is accepted, including roles asking for 1+, 4+, 7+ or 10+ years, and posts that
-never mention years at all.
-
-The email prompt is also locked down: the LLM may only state facts from one candidate profile
-block, and may only name a technology if it appears in **both** the profile and the job post —
-so it cannot invent skills or experience.
+### 3. Independent Error Notifier (`workflow/error-notifier.json`)
+- Captures upstream/pre-dataset failures (such as Apify auth/quota errors), redacts tokens/keys/headers before formatting alerts, deduplicates by `executionId` (plus a bounded 10-minute fingerprint window for trigger-level errors), and sends alerts only to your configured email.
 
 ---
 
-## Stack
+## Repository Structure
 
-| Part | Tool |
+| Path | Description |
 | --- | --- |
-| Orchestration | n8n (self-hosted, 71 nodes) |
-| Scraping | Apify — `harvestapi/linkedin-post-search` (no LinkedIn login needed) |
-| LLM | Groq — `openai/gpt-oss-120b` and `gpt-oss-20b` |
-| Email | Gmail API (OAuth2), 3 rotating accounts |
-| Filtering | Plain JavaScript in a Code node |
+| `workflow/job-apply-agent.json` | Main Stage 1 n8n workflow (uses `REPLACE_ME` credential placeholders and placeholder email). |
+| `workflow/approval-dispatcher.json` | Stage 2 webhook approval dispatcher workflow (`REPLACE_ME` Gmail placeholder). |
+| `workflow/error-notifier.json` | Independent n8n Error Trigger notification workflow (`REPLACE_ME` Gmail placeholder). |
+| `code/job-fit-filter.js` | Standalone JavaScript eligibility & URL-extraction filter matching Stage 1. |
+| `server/resume-server.js` | Local authenticated resume PDF server & HMAC-signed two-stage Approval Store server. |
+| `server/career-extractor.js` | Bounded SSRF-safe public career-page recruiter email & ATS link extractor. |
+| `scripts/start-agent.bat` | Portable Windows startup launcher checking `/health` (`:5679`) and `/healthz` (`:5678`). |
+| `scripts/stop-agent.bat` | Portable Windows shutdown script verifying process identity before stopping ports `5679`/`5678`. |
+| `.env.example` | Environment variable template (copy to `.env`; secrets and `data/` are excluded by `.gitignore`). |
+| `docs/` | Workflow architecture screenshots from the original upstream template. |
+| `LICENSE` | MIT License. |
 
 ---
 
-## Setup
+## Quick Setup
 
-### 1. Import it
-Download [`workflow/job-apply-agent.json`](workflow/job-apply-agent.json) →
-in n8n: **Workflows → ⋯ → Import from File**
+1. **Configure environment variables**
+   - Copy `.env.example` to `.env` (never commit `.env`):
+     - Set a strong random `RESUME_ACCESS_TOKEN`.
+     - Set `SAFE_INBOX_EMAIL` and `SUMMARY_EMAIL_TO` to your email address.
+     - Keep `LIVE_RECRUITER_SEND_ENABLED=false` and `STAGE2_DISPATCH_ARMED=false` until Safe Inbox previews are verified.
+   - Place your resume PDF in the repository root as `resume.pdf` (or set `RESUME_PDF_PATH`). `*.pdf` is ignored by `.gitignore`.
 
-It imports **inactive**. Nothing sends until you switch it on.
+2. **Start the local Resume & Approval Server**
+   - With Node.js 22+ installed (uses built-in `node:sqlite`):
+     ```bash
+     node server/resume-server.js
+     ```
+   - Verify `http://127.0.0.1:5679/health` returns `200 OK`.
 
-### 2. Add your three API keys
-**No keys are in this repo** — every credential is a placeholder called `REPLACE_ME`. In n8n go
-to **Credentials → Add credential**, create these three, then open the red-marked nodes and
-pick the matching credential:
+3. **Import n8n workflows & connect credentials**
+   - Import `workflow/job-apply-agent.json`, `workflow/approval-dispatcher.json`, and `workflow/error-notifier.json` into your local n8n instance (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`, `RESUME_ACCESS_TOKEN` exported in n8n's environment).
+   - Add **Apify API**, **Groq API**, and **Gmail OAuth2** credentials in n8n and replace every `REPLACE_ME` node reference.
+   - Replace `your-email@example.com` in the workflow email nodes with your own email address, and update the candidate profile block inside the AI Agent prompts if adapting for yourself.
+   - Keep `Schedule Trigger1` disabled until manual runs and Safe Inbox previews are tested end-to-end.
 
-| Credential | Get the key from | Free? |
-| --- | --- | --- |
-| **Apify API** | [apify.com](https://apify.com) → Settings → Integrations → API token | $5 free credit/month |
-| **Groq API** | [console.groq.com](https://console.groq.com) → API Keys | Yes |
-| **Gmail OAuth2** | Google Cloud Console → enable Gmail API → OAuth client ID | Yes |
-
-Sign up to Apify with your Google account — no card needed.
-
-> **Cost warning:** the scraper costs **$0.002 per post**. This repo ships with `maxPosts: 40`
-> (320 posts/day ≈ $19/month), which is **more than the $5 free credit**. To stay free, open the
-> **Run an Actor1** node and set `"maxPosts": 10`.
->
-> When Apify credit runs out the run fails with **HTTP 402 in under a second, with no warning**.
-> If the agent ever just stops, check your Apify balance first.
-
-### 3. Replace my details with yours
-
-| What | Which node |
-| --- | --- |
-| Your resume (Drive file ID) | the 9 `HTTP Request` nodes — URL ends `id=YOUR_RESUME_FILE_ID` |
-| Your name, experience, skills | `AI Agent2`, `AI Agent5`, `AI Agent6` → the `CANDIDATE PROFILE` block |
-| Where the summary email goes | `Send a message8` |
-| The roles you want | `Run an Actor1` → `searchQueries` |
-
-Upload your resume to Google Drive, set sharing to *Anyone with the link*, and copy the file ID
-out of the URL.
-
-### 4. Test before switching it on
-Set `maxPosts: 2`, disable every Gmail node (select → `D`), run it, and walk through the data.
-
-> **Gotcha:** `Dedupe Across Runs` records items as soon as they pass through, so a test run
-> marks real jobs as "already seen" and your first live run skips them. After testing, set that
-> node's operation to `clearDeduplicationHistory`, run once, then set it back to
-> `removeItemsSeenInPreviousExecutions`.
+4. **Windows helper scripts**
+   - Use [`scripts/start-agent.bat`](scripts/start-agent.bat) and [`scripts/stop-agent.bat`](scripts/stop-agent.bat) to start/stop both services cleanly.
 
 ---
 
-## Files
+## Attribution & License
 
-| File | What it is |
-| --- | --- |
-| `workflow/job-apply-agent.json` | **The workflow.** Import this into n8n. All 71 nodes, no credentials. |
-| `code/job-fit-filter.js` | The filter code, pulled out so it's readable on GitHub without importing anything. Identical to the code inside the workflow. |
-| `docs/` | Screenshots used in this README. |
-| `.env.example` | A list of every key you need and where to get it. Blank — it's a checklist, not a secret. |
-| `.gitignore` | Tells git never to upload real keys, resumes or run data. |
-| `LICENSE` | MIT — anyone may use and modify this. |
-
----
-
-## Please use it responsibly
-
-This sends real email to real recruiters. Keep the filter strict so every email is to a role
-that genuinely fits, and keep the truth rules in the prompt — an application that invents
-experience fails at the first interview. Scraping public LinkedIn posts sits in a grey area
-with LinkedIn's terms; this is a portfolio and learning project, run at your own risk.
-
----
-
-MIT licensed · Built by **Likhitha Samala** ·
-[Portfolio](https://likhitha-portfolio-neon.vercel.app/) ·
-[GitHub](https://github.com/Likhithasamala)
+- Original n8n architecture and base documentation by **Likhitha Samala** ([Likhithasamala/automated-job-application-agent](https://github.com/Likhithasamala/automated-job-application-agent)).
+- Adapted, hardened, and extended by **Rongali Pradeep Kumar** ([Pradeep1172](https://github.com/Pradeep1172)).
+- Licensed under the [MIT License](LICENSE).

@@ -1,11 +1,16 @@
-# Secrets — never commit
+# Secrets & local runtime state — never commit
 .env
 .env.*
 !.env.example
+agent-local.env
 *.key
 *.pem
 credentials.json
 token.json
+data/
+approval-store.json
+*.sqlite
+*.sqlite-*
 
 # n8n execution dumps: these contain real scraped posts, real recruiter email
 # addresses and real sent-message bodies. Keep them out of the repo.

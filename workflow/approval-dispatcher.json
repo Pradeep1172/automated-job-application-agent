@@ -1,0 +1,423 @@
+{
+  "name": "Job Agent Human Approval Dispatcher",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "job-approval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        -140
+      ],
+      "webhookId": "job-approval-inspect-get",
+      "id": "disp-0001-0001-0001-000000000001",
+      "name": "Approval Page Webhook (GET)"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:5679/approval/inspect",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "id",
+              "value": "={{ $json.query?.id || $json.id || '' }}"
+            },
+            {
+              "name": "action",
+              "value": "={{ $json.query?.action || $json.action || '' }}"
+            },
+            {
+              "name": "sig",
+              "value": "={{ $json.query?.sig || $json.sig || '' }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.RESUME_ACCESS_TOKEN || 'LOCAL_RESUME_TOKEN') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -140,
+        -140
+      ],
+      "id": "disp-0001-0001-0001-000000000002",
+      "name": "Inspect Approval (GET)"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.confirmationHtml }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        -140
+      ],
+      "id": "disp-0001-0001-0001-000000000003",
+      "name": "Respond Confirmation Page"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "job-approval-confirm",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        180
+      ],
+      "webhookId": "job-approval-confirm-post",
+      "id": "disp-0001-0001-0001-000000000004",
+      "name": "Approval Confirm Webhook (POST)"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5679/approval/decide",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.RESUME_ACCESS_TOKEN || 'LOCAL_RESUME_TOKEN') }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $json.body?.id ?? $json.id ?? '', action: $json.body?.action ?? $json.action ?? '', sig: $json.body?.sig ?? $json.sig ?? '', confirmedCheckbox: Boolean($json.body?.confirmedCheckbox ?? $json.confirmedCheckbox), expectedRecruiterEmail: String($json.body?.expectedRecruiterEmail ?? $json.expectedRecruiterEmail ?? '') }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -140,
+        180
+      ],
+      "id": "disp-0001-0001-0001-000000000005",
+      "name": "Decide & Lock Approval"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-allowed-true",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "cond-decision-ready",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "approved_ready_to_send",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        180
+      ],
+      "id": "disp-0001-0001-0001-000000000006",
+      "name": "Is Approved To Send?"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.resultHtml }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        320
+      ],
+      "id": "disp-0001-0001-0001-000000000007",
+      "name": "Respond Blocked / Rejected"
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:5679/resume",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.RESUME_ACCESS_TOKEN || 'LOCAL_RESUME_TOKEN') }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "resume"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        60
+      ],
+      "id": "disp-0001-0001-0001-000000000008",
+      "name": "Fetch Approved Resume PDF"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Decide & Lock Approval').item.json.effectiveSendTo }}",
+        "subject": "={{ $('Decide & Lock Approval').item.json.effectiveSubject }}",
+        "emailType": "html",
+        "message": "={{ $('Decide & Lock Approval').item.json.emailHtmlBody }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "resume"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        640,
+        60
+      ],
+      "id": "disp-0001-0001-0001-000000000009",
+      "name": "Send Approved Application",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5679/approval/complete",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + ($env.RESUME_ACCESS_TOKEN || 'LOCAL_RESUME_TOKEN') }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $('Decide & Lock Approval').item.json.approvalId, success: Boolean($json.id && !$json.error), gmailMessageId: $json.id || '', error: $json.error ? (typeof $json.error === 'string' ? $json.error : JSON.stringify($json.error)) : '' }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        60
+      ],
+      "id": "disp-0001-0001-0001-000000000010",
+      "name": "Complete Approval Record"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.resultHtml }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1160,
+        60
+      ],
+      "id": "disp-0001-0001-0001-000000000011",
+      "name": "Respond Dispatch Result"
+    }
+  ],
+  "connections": {
+    "Approval Page Webhook (GET)": {
+      "main": [
+        [
+          {
+            "node": "Inspect Approval (GET)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inspect Approval (GET)": {
+      "main": [
+        [
+          {
+            "node": "Respond Confirmation Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval Confirm Webhook (POST)": {
+      "main": [
+        [
+          {
+            "node": "Decide & Lock Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide & Lock Approval": {
+      "main": [
+        [
+          {
+            "node": "Is Approved To Send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Approved To Send?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Approved Resume PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Blocked / Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Approved Resume PDF": {
+      "main": [
+        [
+          {
+            "node": "Send Approved Application",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approved Application": {
+      "main": [
+        [
+          {
+            "node": "Complete Approval Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Approval Record": {
+      "main": [
+        [
+          {
+            "node": "Respond Dispatch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "errNotifPradeep27"
+  }
+}

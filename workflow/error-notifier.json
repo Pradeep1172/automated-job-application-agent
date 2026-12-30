@@ -1,0 +1,83 @@
+{
+  "name": "Job Agent Error Notifier (Independent Error Workflow)",
+  "description": "Independent n8n Error Trigger workflow that captures upstream/pre-dataset failures (e.g. Apify auth/402 errors), sanitizes sensitive data, deduplicates per execution ID, and sends alerts only to your-email@example.com.",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        0
+      ],
+      "id": "err-trig-0001-0001-0001-000000000001",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nif (!items || items.length === 0) return [];\n\nconst payload = items[0].json || {};\nconst exec = payload.execution || {};\nconst trig = payload.trigger || {};\nconst wf = payload.workflow || {};\nconst errObj = exec.error || trig.error || {};\n\nconst DEDUPE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes for trigger-level errors without executionId\nconst MAX_STORED_ENTRIES = 200;\n\nfunction sanitize(text) {\n  return String(text || '')\n    .replace(/apify_api_[A-Za-z0-9_-]+/g, '[REDACTED_APIFY_TOKEN]')\n    .replace(/gsk_[A-Za-z0-9_-]+/g, '[REDACTED_GROQ_KEY]')\n    .replace(/ya29\\.[A-Za-z0-9._-]+/g, '[REDACTED_OAUTH_TOKEN]')\n    .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]')\n    .replace(/Basic\\s+[A-Za-z0-9+/=]+/gi, 'Basic [REDACTED]')\n    .replace(/((?:x-api-key|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password|authorization)\\s*[:=]\\s*[\"']?)[^\\s\"',}]+/gi, '$1[REDACTED]');\n}\n\nfunction deterministicFingerprint(str) {\n  let h1 = 0, h2 = 0;\n  for (let i = 0; i < str.length; i++) {\n    const ch = str.charCodeAt(i);\n    h1 = (h1 * 31 + ch) | 0;\n    h2 = (h2 * 131 + ch) | 0;\n  }\n  return 'fp_' + Math.abs(h1).toString(36) + '_' + Math.abs(h2).toString(36) + '_' + str.length;\n}\n\nconst executionId = String(exec.id || 'unknown');\nconst workflowName = sanitize(wf.name || 'Unknown Workflow');\nconst workflowId = String(wf.id || 'unknown');\nconst failedNode = sanitize(exec.lastNodeExecuted || errObj.node?.name || (trig.error ? 'Trigger Activation' : 'Unknown Node'));\nconst errorMessage = sanitize(errObj.message || 'Unknown error');\nconst errorDescription = sanitize(errObj.description || '');\n\nlet eventTimeMs = Date.now();\nif (errObj.timestamp) {\n  const parsedMs = new Date(errObj.timestamp).getTime();\n  if (Number.isFinite(parsedMs)) eventTimeMs = parsedMs;\n}\nconst timestamp = new Date(eventTimeMs).toISOString();\n\ntry {\n  const stat = $getWorkflowStaticData('global');\n  stat.notifiedExecutionIds = Array.isArray(stat.notifiedExecutionIds) ? stat.notifiedExecutionIds : [];\n  stat.triggerErrorFingerprints = Array.isArray(stat.triggerErrorFingerprints) ? stat.triggerErrorFingerprints : [];\n\n  if (executionId !== 'unknown') {\n    if (stat.notifiedExecutionIds.includes(executionId)) {\n      console.log('Duplicate error trigger suppressed for executionId:', executionId);\n      return [];\n    }\n    stat.notifiedExecutionIds.push(executionId);\n    if (stat.notifiedExecutionIds.length > MAX_STORED_ENTRIES) {\n      stat.notifiedExecutionIds = stat.notifiedExecutionIds.slice(-MAX_STORED_ENTRIES);\n    }\n  } else {\n    // Sanitized deterministic fingerprint for trigger-level errors lacking executionId\n    const sanitizedBasis = workflowName + '|' + failedNode + '|' + errorMessage;\n    const fp = deterministicFingerprint(sanitizedBasis);\n\n    // Prune expired entries outside the 10-minute suppression window\n    stat.triggerErrorFingerprints = stat.triggerErrorFingerprints.filter(\n      (entry) => entry && typeof entry.ts === 'number' && (eventTimeMs - entry.ts) >= 0 && (eventTimeMs - entry.ts) < DEDUPE_WINDOW_MS\n    );\n\n    const existing = stat.triggerErrorFingerprints.find((entry) => entry.fp === fp);\n    if (existing) {\n      console.log('Duplicate trigger-level error suppressed within 10m window for fingerprint:', fp);\n      return [];\n    }\n\n    stat.triggerErrorFingerprints.push({ fp, ts: eventTimeMs });\n    if (stat.triggerErrorFingerprints.length > MAX_STORED_ENTRIES) {\n      stat.triggerErrorFingerprints = stat.triggerErrorFingerprints.slice(-MAX_STORED_ENTRIES);\n    }\n  }\n} catch (e) {}\n\nconst subject = `[n8n Error Alert] ${workflowName} failed at ${failedNode} (Exec #${executionId})`;\n\nlet body = `Workflow Execution Failure Alert\\n`;\nbody += `${'='.repeat(70)}\\n`;\nbody += `Workflow Name : ${workflowName} (${workflowId})\\n`;\nbody += `Failed Node   : ${failedNode}\\n`;\nbody += `Execution ID  : ${executionId}\\n`;\nbody += `Timestamp     : ${timestamp}\\n\\n`;\nbody += `Error Message : ${errorMessage}\\n`;\nif (errorDescription) {\n  body += `Details       : ${errorDescription}\\n`;\n}\nbody += `${'='.repeat(70)}\\n`;\nbody += `Note: Sensitive credentials and tokens are automatically redacted.\\n`;\n\nreturn [\n  {\n    json: {\n      workflowName,\n      workflowId,\n      failedNode,\n      executionId,\n      timestamp,\n      errorMessage,\n      errorDescription,\n      subject,\n      body,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        0
+      ],
+      "id": "err-code-0001-0001-0001-000000000002",
+      "name": "Sanitize & Deduplicate Error"
+    },
+    {
+      "parameters": {
+        "sendTo": "your-email@example.com",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        200,
+        0
+      ],
+      "id": "err-mail-0001-0001-0001-000000000003",
+      "name": "Send Error Alert",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Sanitize & Deduplicate Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize & Deduplicate Error": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
